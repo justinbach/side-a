@@ -59,9 +59,6 @@ router.post('/', upload.single('image'), async (req, res) => {
     const originalImageBase64 = req.file.buffer.toString('base64')
     const originalMimeType = req.file.mimetype
 
-    // Step 1: Analyze album bounds for preprocessing
-    console.log('Analyzing album bounds...')
-    let boundsAnalysis: AlbumBoundsAnalysis
     let preprocessing: PreprocessingResult = {
       applied: false,
       processedImageDataUrl: null,
@@ -72,52 +69,55 @@ router.post('/', upload.single('image'), async (req, res) => {
       },
     }
 
-    try {
-      boundsAnalysis = await analyzeAlbumBounds(originalImageBase64, originalMimeType)
-      console.log('Bounds analysis:', boundsAnalysis)
+    // Steps 1+3 in parallel: bounds analysis and extraction on the original image run simultaneously
+    console.log('Running bounds analysis and extraction in parallel...')
+    const [boundsResult, extractionResult] = await Promise.allSettled([
+      analyzeAlbumBounds(originalImageBase64, originalMimeType),
+      extractAlbumInfo(originalImageBase64, originalMimeType),
+    ])
 
-      preprocessing.analysis = {
-        albumDetected: boundsAnalysis.albumDetected,
-        rotationDegrees: boundsAnalysis.rotationDegrees,
-        confidence: boundsAnalysis.confidence,
-      }
-    } catch (boundsError) {
-      console.error('Bounds analysis failed, continuing with original image:', boundsError)
-      boundsAnalysis = {
-        albumDetected: false,
-        boundingBox: null,
-        rotationDegrees: 0,
-        confidence: 'low',
-      }
+    const boundsAnalysis: AlbumBoundsAnalysis = boundsResult.status === 'fulfilled'
+      ? boundsResult.value
+      : { albumDetected: false, boundingBox: null, rotationDegrees: 0, confidence: 'low' }
+
+    if (boundsResult.status === 'rejected') {
+      console.error('Bounds analysis failed:', boundsResult.reason)
+    } else {
+      console.log('Bounds analysis:', boundsAnalysis)
     }
 
-    // Step 2: Process image if bounds were detected with sufficient confidence
-    let imageBase64ForRecognition = originalImageBase64
-    let mimeTypeForRecognition = originalMimeType
+    preprocessing.analysis = {
+      albumDetected: boundsAnalysis.albumDetected,
+      rotationDegrees: boundsAnalysis.rotationDegrees,
+      confidence: boundsAnalysis.confidence,
+    }
 
-    if (boundsAnalysis.albumDetected && boundsAnalysis.confidence !== 'low') {
-      console.log('Processing image...')
-      const processingResult = await processAlbumImage(
-        req.file.buffer,
-        originalMimeType,
-        boundsAnalysis
-      )
+    // If extraction threw, propagate the error (it's caught by the outer try/catch)
+    if (extractionResult.status === 'rejected') {
+      throw extractionResult.reason
+    }
+
+    let extraction = extractionResult.value
+    console.log('Initial extraction result:', extraction)
+
+    // Step 2 (optional): If bounds were detected with high confidence and extraction was uncertain,
+    // preprocess the image and re-extract for better accuracy
+    if (
+      boundsAnalysis.albumDetected &&
+      boundsAnalysis.confidence !== 'low' &&
+      extraction.confidence === 'low'
+    ) {
+      console.log('Low-confidence extraction + good bounds — trying preprocessed image...')
+      const processingResult = await processAlbumImage(req.file.buffer, originalMimeType, boundsAnalysis)
 
       if (processingResult.success && processingResult.processedImageBase64) {
-        imageBase64ForRecognition = processingResult.processedImageBase64
-        mimeTypeForRecognition = processingResult.mimeType
         preprocessing.applied = true
         preprocessing.processedImageDataUrl = `data:${processingResult.mimeType};base64,${processingResult.processedImageBase64}`
-        console.log('Image processed successfully')
-      } else {
-        console.log('Image processing failed, using original:', processingResult.error)
+        const refined = await extractAlbumInfo(processingResult.processedImageBase64, processingResult.mimeType)
+        console.log('Refined extraction result:', refined)
+        if (refined.title || refined.artist) extraction = refined
       }
     }
-
-    // Step 3: Extract album info using Claude Vision (on processed or original image)
-    console.log('Extracting album info with Claude Vision...')
-    const extraction = await extractAlbumInfo(imageBase64ForRecognition, mimeTypeForRecognition)
-    console.log('Extraction result:', extraction)
 
     // If we couldn't extract anything useful, return early
     if (!extraction.title && !extraction.artist) {
