@@ -172,7 +172,12 @@ function NewRecordContent() {
       })
 
       if (!response.ok) {
-        throw new Error(`Recognition failed: ${response.statusText}`)
+        let detail = response.statusText
+        try {
+          const body = await response.json()
+          if (body.error) detail = body.error
+        } catch { /* ignore parse errors */ }
+        throw new Error(`Recognition failed (${response.status}): ${detail}`)
       }
 
       setRecognition({ status: 'searching' })
