@@ -4,6 +4,11 @@ const anthropic = new Anthropic({
   apiKey: process.env.ANTHROPIC_API_KEY,
 })
 
+// Strip markdown code fences that newer Claude models add around JSON responses
+function stripJsonFences(text: string): string {
+  return text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim()
+}
+
 export type AlbumExtraction = {
   title: string | null
   artist: string | null
@@ -78,7 +83,7 @@ Rules:
   }
 
   try {
-    const parsed = JSON.parse(textContent.text)
+    const parsed = JSON.parse(stripJsonFences(textContent.text))
     return {
       title: parsed.title || null,
       artist: parsed.artist || null,
@@ -118,7 +123,7 @@ export async function rankAlbumsForContext(
   if (!textContent || textContent.type !== 'text') return []
 
   try {
-    const parsed = JSON.parse(textContent.text)
+    const parsed = JSON.parse(stripJsonFences(textContent.text))
     if (!Array.isArray(parsed)) return []
     return parsed.filter((id): id is string => typeof id === 'string').slice(0, 8)
   } catch {
@@ -178,7 +183,7 @@ Instructions:
   }
 
   try {
-    const parsed = JSON.parse(textContent.text)
+    const parsed = JSON.parse(stripJsonFences(textContent.text))
     return {
       albumDetected: parsed.albumDetected ?? false,
       boundingBox: parsed.boundingBox ?? null,
