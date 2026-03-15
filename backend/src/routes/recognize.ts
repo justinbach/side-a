@@ -58,6 +58,7 @@ router.post('/', upload.single('image'), async (req, res) => {
     // Convert image to base64
     const originalImageBase64 = req.file.buffer.toString('base64')
     const originalMimeType = req.file.mimetype
+    console.log(`File received: ${req.file.originalname} | ${req.file.size} bytes | ${originalMimeType} | base64 length: ${originalImageBase64.length}`)
 
     let preprocessing: PreprocessingResult = {
       applied: false,
